@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Barcode Scanner</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <style>
+    body { font-family: system-ui, sans-serif; text-align: center; margin: 2rem; }
+    video { width: 100%; max-width: 480px; background:#000; border-radius: 8px; margin: 1rem auto; }
+    button, select { margin: .25rem; padding: .5rem 1rem; }
+    pre { text-align: left; background:#f6f6f6; padding: 1rem; border-radius: 8px; }
+  </style>
+</head>
+<body>
+  <h1>Barcode Scanner</h1>
+
+  <button id="start">Start Scanner</button>
+  <button id="stop" disabled>Stop</button>
+  <button id="torch" disabled>Toggle Torch</button>
+  <select id="cameras"></select>
+
+  <video id="preview" playsinline></video>
+  <pre id="out"></pre>
+
+  <script type="module">
+    import { BrowserMultiFormatReader } from 'https://cdn.jsdelivr.net/npm/@zxing/browser@0.1.5/+esm';
+
+    const startBtn = document.getElementById('start');
+    const stopBtn  = document.getElementById('stop');
+    const torchBtn = document.getElementById('torch');
+    const camsSel  = document.getElementById('cameras');
+    const videoEl  = document.getElementById('preview');
+    const outEl    = document.getElementById('out');
+
+    const reader = new BrowserMultiFormatReader();
+
+    let currentDeviceId = null;
+    let scanControls = null;        // <-- use this to stop scanning
+    let isRunning = false;
+    let trackWithTorch = null;
+    let torchOn = false;
+
+    async function listCameras() {
+      const devices = await BrowserMultiFormatReader.listVideoInputDevices();
+      camsSel.innerHTML = '';
+      for (const d of devices) {
+        const opt = document.createElement('option');
+        opt.value = d.deviceId;
+        opt.textContent = d.label || `Camera ${camsSel.length + 1}`;
+        camsSel.appendChild(opt);
+      }
+      if (devices.length && !currentDeviceId) currentDeviceId = devices[0].deviceId;
+    }
+
+    camsSel.addEventListener('change', async (e) => {
+      currentDeviceId = e.target.value;
+      if (isRunning) await startScan(); // hot-switch camera
+    });
+
+    async function startScan() {
+      try {
+        await stopScan();
+        outEl.textContent = 'Requesting camera…';
+
+        // First request a stream to surface clear getUserMedia errors
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: 'environment' } }
+        });
+        videoEl.srcObject = stream;
+
+        // Start ZXing (let it pick the default track)
+        await reader.decodeFromVideoDevice(null, videoEl, (res, err, controls) => {
+          if (!scanControls && controls) scanControls = controls;
+          if (res) {
+            outEl.textContent = `Found (${res.getBarcodeFormat()}): ${res.getText()}`;
+          } else if (err) {
+            // usually "no barcode this frame" — ignore
+          }
+        });
+
+        // Torch availability (safe post-start)
+        const track = stream.getVideoTracks()[0];
+        const caps = track.getCapabilities?.();
+        torchBtn.disabled = !caps?.torch;
+        stopBtn.disabled = true === false ? false : false; // keep enabled once running
+        stopBtn.disabled = false;
+      } catch (e) {
+        console.error('getUserMedia error:', e);
+        outEl.textContent = `Failed to start camera: ${e.name || 'Error'} — ${e.message || e}`;
+        stopBtn.disabled = true;
+        torchBtn.disabled = true;
+      }
+    }
+
+    async function stopScan() {
+      // stop decoding
+      if (scanControls) {
+        try { scanControls.stop(); } catch {}
+        scanControls = null;
+      }
+      // stop media
+      const stream = videoEl.srcObject;
+      if (stream) {
+        stream.getTracks().forEach(t => t.stop());
+        videoEl.srcObject = null;
+      }
+      isRunning = false;
+      stopBtn.disabled = true;
+      torchBtn.disabled = true;
+      torchOn = false;
+      trackWithTorch = null;
+    }
+
+    async function toggleTorch() {
+      if (!trackWithTorch) return;
+      try {
+        torchOn = !torchOn;
+        await trackWithTorch.applyConstraints({ advanced: [{ torch: torchOn }] });
+        torchBtn.textContent = torchOn ? 'Torch On' : 'Toggle Torch';
+      } catch (e) {
+        console.warn('Torch not supported here', e);
+      }
+    }
+
+    startBtn.addEventListener('click', startScan);   // iOS requires a user gesture
+    stopBtn.addEventListener('click', stopScan);
+    torchBtn.addEventListener('click', toggleTorch);
+
+    // populate camera list (labels appear after permission)
+    await listCameras();
+  </script>
+</body>
+</html>
